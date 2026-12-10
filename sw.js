@@ -1,4 +1,6 @@
-const CACHE_NAME = 'app-cache-v2';
+importScripts('https://cdn.jsdelivr.net/npm/idb@7/build/umd.js');
+
+const CACHE_NAME = 'app-cache-v3';
 
 const STATIC_ASSETS = [
     '/',
@@ -15,9 +17,15 @@ const STATIC_ASSETS = [
 // FASE DE INSTALACIÓN (Precaché del App Shell)
 self.addEventListener('install', event => {
     event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then(cache => cache.addAll(STATIC_ASSETS))
-            .then(() => self.skipWaiting())
+        caches.open(CACHE_NAME).then(async cache => {
+            for (const asset of STATIC_ASSETS) {
+                try {
+                    await cache.add(asset);
+                } catch (err) {
+                    console.warn('SW: No se pudo cachear:', asset);
+                }
+            }
+        }).then(() => self.skipWaiting())
     );
 });
 
@@ -53,3 +61,37 @@ self.addEventListener('fetch', event => {
             })
     );
 });
+
+self.addEventListener('sync', event => {
+    console.log('[SW] Evento Sync disparado:', event.tag);
+
+    if (event.tag === 'sync-nuevos-posts') {
+        event.waitUntil(enviarPostsEncolados());
+    }
+});
+
+async function enviarPostsEncolados() {
+    try {
+        const db = await idb.openDB('devconnect-db', 2);
+        const postsPendientes = await db.getAll('sync-posts');
+
+        console.log(`[SW] Procesando ${postsPendientes.length} publicaciones pendientes...`);
+
+        for (const post of postsPendientes) {
+            try {
+                console.log('[SW] Sincronizando con el servidor ->', post.nota);
+
+                const tx = db.transaction('sync-posts', 'readwrite');
+                await tx.objectStore('sync-posts').delete(post.id);
+                await tx.done;
+                console.log(`[SW] Post ${post.id} sincronizado y eliminado de la cola.`);
+            } catch (errorEnvio) {
+                console.error('[SW] Error al enviar post individual:', errorEnvio);
+                throw errorEnvio;
+            }
+        }
+    } catch (error) {
+        console.error('[SW] Error general en el proceso de Background Sync:', error);
+        throw error;
+    }
+}

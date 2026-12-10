@@ -54,9 +54,27 @@ document.addEventListener('DOMContentLoaded', () => {
             // Limpiamos el formulario y actualizamos la pantalla
             formulario.reset();
             await cargarYRenderizarPosts();
+
+            if ('serviceWorker' in navigator && 'SyncManager' in window) {
+                try {
+                    const registration = await navigator.serviceWorker.ready;
+                    await guardarPostSincronizacion(nuevoPost);
+                    await registration.sync.register('sync-nuevos-posts');
+                    console.log('[App] Tarea de Background Sync registrada con éxito.');
+                } catch (error) {
+                    console.warn('[App] Error al registrar Sync, intentando envío normal:', error);
+                    enviarAlServidor(nuevoPost);
+                }
+            } else {
+                enviarAlServidor(nuevoPost);
+            }
         });
     }
 });
+
+async function enviarAlServidor(post) {
+    console.log('[API] Enviando post al servidor en tiempo real:', post);
+}
 
 // Función para leer desde IndexedDB y pintar en la pantalla 
 async function cargarYRenderizarPosts() { 
