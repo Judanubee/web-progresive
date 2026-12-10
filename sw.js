@@ -1,13 +1,15 @@
-const CACHE_NAME = 'app-cache-v1';
+const CACHE_NAME = 'app-cache-v2';
 
 const STATIC_ASSETS = [
     '/',
     '/index.html',
     '/css/style.css',
+    '/js/db.js',
     '/js/app.js',
     '/manifest.json',
-    '/images/im192.jpg',
-    '/images/im512.jpg',
+    'https://cdn.jsdelivr.net/npm/idb@7/build/umd.js',
+    'https://cdn.tailwindcss.com',
+    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
 ];
 
 // FASE DE INSTALACIÓN (Precaché del App Shell)
@@ -21,7 +23,11 @@ self.addEventListener('install', event => {
 
 // FASE DE ACTIVACIÓN (Toma de control)
 self.addEventListener('activate', event => {
-    event.waitUntil(self.clients.claim());
+    event.waitUntil(
+        caches.keys().then(keys =>
+            Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))
+        ).then(() => self.clients.claim())
+    );
 });
 
 // FASE FETCH: Estrategia Cache First (Caché primero con respaldo en Red)
