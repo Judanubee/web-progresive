@@ -1,6 +1,6 @@
 importScripts('https://cdn.jsdelivr.net/npm/idb@7/build/umd.js');
 
-const CACHE_NAME = 'devconnect-shell-v3';
+const CACHE_NAME = 'devconnect-shell-v4';
 const STATIC_ASSETS = [
     '/',
     '/index.html',
