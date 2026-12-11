@@ -1,20 +1,21 @@
 importScripts('https://cdn.jsdelivr.net/npm/idb@7/build/umd.js');
 
-const CACHE_NAME = 'app-cache-v3';
-
+const CACHE_NAME = 'devconnect-shell-v3';
 const STATIC_ASSETS = [
     '/',
     '/index.html',
     '/css/style.css',
-    '/js/db.js',
     '/js/app.js',
+    '/js/db.js',
+    '/js/firebase-config.js',
     '/manifest.json',
-    'https://cdn.jsdelivr.net/npm/idb@7/build/umd.js',
-    'https://cdn.tailwindcss.com',
-    'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
+    'https://cdn.jsdelivr.net/npm/idb@7/build/umd.js'
 ];
 
-// FASE DE INSTALACIÓN (Precaché del App Shell)
+const FIREBASE_PROJECT_ID = 'informativepwa';
+const FIRESTORE_COLLECTION = 'posts';
+const FIRESTORE_ENDPOINT = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${FIRESTORE_COLLECTION}`;
+
 self.addEventListener('install', event => {
     event.waitUntil(
         caches.open(CACHE_NAME).then(async cache => {
@@ -29,69 +30,93 @@ self.addEventListener('install', event => {
     );
 });
 
-// FASE DE ACTIVACIÓN (Toma de control)
 self.addEventListener('activate', event => {
     event.waitUntil(
-        caches.keys().then(keys =>
-            Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))
-        ).then(() => self.clients.claim())
+        caches.keys().then(keys => {
+            return Promise.all(
+                keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
+            );
+        }).then(() => self.clients.claim())
     );
 });
 
-// FASE FETCH: Estrategia Cache First (Caché primero con respaldo en Red)
 self.addEventListener('fetch', event => {
-    // Interceptamos la respuesta HTTP
-    event.respondWith(
-        // 1. Buscamos si el recurso solicitado ya está guardado en la caché
-        caches.match(event.request)
-            .then(responseInCache => {
-                // Si se encuentra en caché, lo devolvemos desde el disco local
-                if (responseInCache) {
-                    console.log('SW: Sirviendo desde Caché ->', event.request.url);
-                    return responseInCache;
-                }
+    if (
+        event.request.method !== 'GET' ||
+        event.request.url.includes('firestore.googleapis.com') ||
+        event.request.url.includes('googleapis.com')
+    ) {
+        return;
+    }
 
-                // Si no está en caché, intentamos obtenerlo de la red (Internet)
-                console.log('SW: No está en caché. Buscando en Red ->', event.request.url);
-                return fetch(event.request);
-            })
-            .catch(error => {
-                console.error('SW: Error en fetch y recurso no disponible en caché:', error);
-                // Opcional: Aquí podríamos retornar una página de fallback offline personalizada
-            })
+    event.respondWith(
+        caches.match(event.request).then(cachedResponse => {
+            return cachedResponse || fetch(event.request);
+        })
     );
 });
 
 self.addEventListener('sync', event => {
-    console.log('[SW] Evento Sync disparado:', event.tag);
+    console.log('[SW-Sync] Evento de sincronización detectado:', event.tag);
 
-    if (event.tag === 'sync-nuevos-posts') {
-        event.waitUntil(enviarPostsEncolados());
+    if (event.tag === 'sync-firebase-posts') {
+        event.waitUntil(sincronizarPostsConFirestore());
     }
 });
 
-async function enviarPostsEncolados() {
+async function sincronizarPostsConFirestore() {
     try {
         const db = await idb.openDB('devconnect-db', 2);
         const postsPendientes = await db.getAll('sync-posts');
 
-        console.log(`[SW] Procesando ${postsPendientes.length} publicaciones pendientes...`);
+        if (postsPendientes.length === 0) {
+            console.log('[SW-Sync] No hay publicaciones pendientes en la cola local.');
+            return;
+        }
+
+        console.log(`[SW-Sync] Sincronizando ${postsPendientes.length} publicaciones pendientes...`);
 
         for (const post of postsPendientes) {
-            try {
-                console.log('[SW] Sincronizando con el servidor ->', post.nota);
+            const payloadFirestore = {
+                fields: {
+                    nombre: { stringValue: post.nombre || 'Anónimo' },
+                    nota: { stringValue: post.nota },
+                    fuente: { stringValue: post.fuente || 'Sin fuente' },
+                    fecha: { timestampValue: post.fecha || new Date().toISOString() }
+                }
+            };
 
-                const tx = db.transaction('sync-posts', 'readwrite');
-                await tx.objectStore('sync-posts').delete(post.id);
-                await tx.done;
-                console.log(`[SW] Post ${post.id} sincronizado y eliminado de la cola.`);
-            } catch (errorEnvio) {
-                console.error('[SW] Error al enviar post individual:', errorEnvio);
-                throw errorEnvio;
+            const respuesta = await fetch(FIRESTORE_ENDPOINT, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(payloadFirestore)
+            });
+
+            if (respuesta.ok) {
+                const data = await respuesta.json();
+                console.log('[SW-Sync] ¡Éxito! Documento creado en Firestore:', data.name);
+
+                const txSync = db.transaction('sync-posts', 'readwrite');
+                await txSync.objectStore('sync-posts').delete(post.id);
+                await txSync.done;
+
+                const txPosts = db.transaction('posts', 'readwrite');
+                await txPosts.objectStore('posts').delete(post.id);
+                await txPosts.done;
+
+                console.log(`[SW-Sync] Publicación ${post.id} retirada de la cola offline.`);
+            } else {
+                const errorDetalle = await respuesta.text();
+                console.error('[SW-Sync] Error devuelto por Firestore REST API:', errorDetalle);
+                throw new Error('Fallo al sincronizar con Firestore');
             }
         }
+
+        console.log('[SW-Sync] Cola offline vaciada y sincronizada con éxito.');
     } catch (error) {
-        console.error('[SW] Error general en el proceso de Background Sync:', error);
+        console.error('[SW-Sync] Fallo en el proceso de sincronización:', error);
         throw error;
     }
 }

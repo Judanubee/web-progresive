@@ -1,121 +1,272 @@
-// Este archivo será el cerebro de nuestra PWA más adelante.
-// Por ahora, solo comprobamos que el script está enlazado correctamente.
-console.log('App Shell de DevConnect inicializado correctamente.');
+// js/app.js - Lógica del Cliente con Estrategia Offline-First y Background Sync
 
-// Evento de prueba para el botón de recargar
-document.getElementById('btn-sync').addEventListener('click', () => {
-    alert('Sincronización activa con Cloud Firestore.');
-});
+let postsCache = [];
 
-// 1. Verificamos si el navegador soporta Service Workers
+// 1. Registro del Service Worker
 if ('serviceWorker' in navigator) {
-    // 2. Intentamos registrar el archivo sw.js que estará en la raíz del proyecto
     navigator.serviceWorker.register('/sw.js')
-        .then(registro => {
-            console.log('¡Éxito! Service Worker registrado correctamente.', registro);
-        })
-        .catch(error => {
-            console.warn('Error al registrar el Service Worker:', error);
-        });
+        .then(registro => console.log('¡Éxito! Service Worker registrado:', registro))
+        .catch(error => console.warn('Error al registrar Service Worker:', error));
 } else {
     console.error('Este navegador no soporta Service Workers.');
 }
 
-// js/app.js - Renderizado Dinámico de Contenido (CSR)
+// 2. Renderizado del Feed de Publicaciones
+function renderizarFeed(posts) {
+    const contenedorFeed = document.getElementById('feed');
+    if (!contenedorFeed) return;
 
-document.addEventListener('DOMContentLoaded', () => {
-    const modal = document.getElementById('modal-post');
-    const btnNuevoPost = document.getElementById('btn-nuevo-post');
-    const btnCerrarModal = document.getElementById('btn-cerrar-modal');
-    const formulario = document.getElementById('form-firestore-test');
+    contenedorFeed.innerHTML = '';
 
-    btnNuevoPost?.addEventListener('click', () => modal.classList.remove('hidden'));
-    btnCerrarModal?.addEventListener('click', () => modal.classList.add('hidden'));
-
-    cargarYRenderizarPosts();
-    escucharPostsEnTiempoReal();
-
-    if (formulario) {
-        formulario.addEventListener('submit', async (e) => {
-            e.preventDefault();
-
-            const nombreInput = document.getElementById('input-nombre').value;
-            const notaInput = document.getElementById('input-nota').value;
-            const fuenteInput = document.getElementById('input-fuente').value;
-            if (!nombreInput.trim() || !notaInput.trim() || !fuenteInput.trim()) return;
-
-            const nuevoPost = {
-                nombre: nombreInput,
-                nota: notaInput,
-                fuente: fuenteInput,
-                fecha: new Date().toLocaleTimeString(),
-                timestamp: Date.now()
-            };
-
-            try {
-                await dbFirestore.collection('posts').add(nuevoPost);
-                formulario.reset();
-                modal.classList.add('hidden');
-            } catch (error) {
-                console.error('[Firestore] Error al publicar:', error);
-            }
-        });
-    }
-});
-
-function escucharPostsEnTiempoReal() {
-    dbFirestore.collection('posts')
-        .orderBy('timestamp', 'desc')
-        .onSnapshot(async (snapshot) => {
-            await limpiarPostsLocales();
-
-            for (const doc of snapshot.docs) {
-                const post = { id: doc.id, ...doc.data() };
-                await guardarPost(post);
-            }
-
-            await cargarYRenderizarPosts();
-        }, (error) => {
-            console.warn('[Firestore] Sin conexión, mostrando datos locales de IndexedDB:', error);
-        });
-}
-
-// Función para leer desde IndexedDB y pintar en la pantalla 
-async function cargarYRenderizarPosts() { 
-    const feedContainer = document.getElementById('feed'); 
-    if (!feedContainer) return;
-
-    // Leemos directamente de la base de datos del navegador
-    const posts = await obtenerPosts();
-    feedContainer.innerHTML = '';
-
-    if (posts.length === 0) {
-        feedContainer.innerHTML = '<p class="text-center text-gray-500 py-4">No hay publicaciones locales.</p>';
+    if (!posts || posts.length === 0) {
+        contenedorFeed.innerHTML = '<p class="text-center text-gray-500 py-8">No hay publicaciones aún. ¡Toca el botón azul para escribir!</p>';
         return;
     }
 
-    // Pintamos los registros guardados
-    posts.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).forEach(post => {
-        feedContainer.innerHTML += `
-            <article class="bg-white p-4 rounded-lg shadow mb-4 flex justify-between items-start">
-                <div>
-                    <div class="flex items-center mb-1">
-                        <span class="font-bold text-gray-800 text-sm mr-2">${post.nombre}</span>
-                        <span class="text-xs text-gray-400">${post.fecha}</span>
+    posts.forEach(post => {
+        const inicial = post.nombre ? post.nombre.charAt(0).toUpperCase() : '?';
+        const tiempo = post.tiempo || 'Reciente';
+        
+        const badgePendiente = post.pendienteSync 
+            ? '<span class="ml-2 text-[10px] bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-semibold"><i class="fa-solid fa-clock mr-1"></i>Pendiente de red</span>' 
+            : '';
+
+        const tarjetaHTML = `
+            <article class="bg-white p-4 rounded-lg shadow mb-4 animate-fade-in flex justify-between items-start">
+                <div class="flex items-start">
+                    <div class="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold mr-3 shrink-0">
+                        ${inicial}
                     </div>
-                    <p class="text-gray-800 text-base mb-2">${post.nota}</p>
-                    <p class="text-xs text-blue-600">Fuente: ${post.fuente}</p>
+                    <div>
+                        <h2 class="font-bold text-gray-800 flex items-center flex-wrap">
+                            ${post.nombre || 'Anónimo'}
+                            ${badgePendiente}
+                        </h2>
+                        <p class="text-xs text-gray-500 mb-2">${tiempo}</p>
+                        <p class="text-gray-800 text-base mb-2">${post.nota}</p>
+                        <p class="text-xs text-blue-600">Fuente: ${post.fuente}</p>
+                    </div>
                 </div>
                 <button onclick="borrarPostHandler('${post.id}')" class="text-red-500 hover:text-red-700 text-xs p-1">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </article>
         `;
+        contenedorFeed.innerHTML += tarjetaHTML;
     });
 }
 
-async function borrarPostHandler(id) { 
-    await dbFirestore.collection('posts').doc(id).delete();
-    await eliminarPost(id); 
-    await cargarYRenderizarPosts(); 
+// Lee los posts guardados localmente en IndexedDB y los pinta en pantalla
+async function cargarDesdeIndexedDB() {
+    try {
+        const postsLocales = await obtenerPosts();
+        postsLocales.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        
+        // ACTUALIZAMOS LA CACHÉ EN MEMORIA
+        postsCache = postsLocales;
+        renderizarFeed(postsCache);
+    } catch (error) {
+        console.error('[IndexedDB] Error al leer posts locales:', error);
+    }
+}
+
+// 3. Inicialización del DOM y Flujo Online / Offline
+document.addEventListener('DOMContentLoaded', () => {
+    const modalPost = document.getElementById('modal-post');
+    const btnNuevoPost = document.getElementById('btn-nuevo-post');
+    const btnCerrarModal = document.getElementById('btn-cerrar-modal');
+    const btnSyncManual = document.getElementById('btn-sync');
+    const formTest = document.getElementById('form-firestore-test');
+    const inputNombre = document.getElementById('input-nombre');
+    const inputNota = document.getElementById('input-nota');
+    const inputFuente = document.getElementById('input-fuente');
+    const btnGuardar = document.getElementById('btn-guardar-firestore');
+
+    // Apertura y Cierre del Modal
+    if (btnNuevoPost && modalPost) {
+        btnNuevoPost.addEventListener('click', () => {
+            modalPost.classList.remove('hidden');
+            inputNombre.focus();
+        });
+    }
+
+    if (btnCerrarModal && modalPost) {
+        btnCerrarModal.addEventListener('click', () => modalPost.classList.add('hidden'));
+    }
+
+    if (modalPost) {
+        modalPost.addEventListener('click', (e) => {
+            if (e.target === modalPost) modalPost.classList.add('hidden');
+        });
+    }
+
+    // Botón superior para forzar manualmente Background Sync
+    if (btnSyncManual) {
+        btnSyncManual.addEventListener('click', async () => {
+            if ('serviceWorker' in navigator && 'SyncManager' in window) {
+                const swReg = await navigator.serviceWorker.ready;
+                await swReg.sync.register('sync-firebase-posts');
+                alert('Sincronización en segundo plano solicitada.');
+            } else {
+                cargarDesdeIndexedDB();
+            }
+        });
+    }
+
+    // PASO A: Renderizamos inmediatamente el contenido local
+    cargarDesdeIndexedDB();
+
+    // PASO B: Envío con estrategia Offline-First y Timeout de 3 segundos
+    if (formTest) {
+        formTest.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            const nombre = inputNombre.value.trim();
+            const nota = inputNota.value.trim();
+            const fuente = inputFuente.value.trim();
+            if (!nombre || !nota || !fuente) return;
+
+            btnGuardar.disabled = true;
+            btnGuardar.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Publicando...';
+
+            const ahora = new Date();
+            const postId = 'local-' + Date.now();
+
+            const postLocal = {
+                id: postId,
+                nombre: nombre,
+                nota: nota,
+                fuente: fuente,
+                tiempo: ahora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                timestamp: ahora.getTime(),
+                pendienteSync: true
+            };
+
+            const postParaCola = {
+                id: postId,
+                nombre: nombre,
+                nota: nota,
+                fuente: fuente,
+                fecha: ahora.toISOString()
+            };
+
+            try {
+                // 1. Guardamos SIEMPRE primero en IndexedDB ('posts' y 'sync-posts')
+                await guardarPost(postLocal);
+                await guardarEnColaSync(postParaCola);
+                await cargarDesdeIndexedDB();
+
+                formTest.reset();
+                modalPost.classList.add('hidden');
+
+                // 2. Intentamos subir a Firestore con límite de 3 segundos
+                if (navigator.onLine && typeof dbFirestore !== 'undefined') {
+                    const envioFirestore = dbFirestore.collection('posts').add({
+                        nombre: nombre,
+                        nota: nota,
+                        fuente: fuente,
+                        fecha: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+
+                    const timeoutRed = new Promise((_, reject) =>
+                        setTimeout(() => reject(new Error('Timeout de red: sin acceso real a internet')), 3000)
+                    );
+
+                    await Promise.race([envioFirestore, timeoutRed]);
+
+                    // Si se completó dentro de los 3s, se subió exitosamente:
+                    await eliminarPost(postId);
+                    await eliminarDeColaSync(postId);
+                    console.log('[App] Publicado online con éxito.');
+                } else {
+                    throw new Error('Navegador en modo offline');
+                }
+            } catch (error) {
+                console.warn('[App] Sin conexión real. Dejando en cola sync-posts:', error.message);
+
+                if ('serviceWorker' in navigator && 'SyncManager' in window) {
+                    const swReg = await navigator.serviceWorker.ready;
+                    await swReg.sync.register('sync-firebase-posts');
+                    console.log('[App] Background Sync registrado: sync-firebase-posts');
+                }
+            } finally {
+                btnGuardar.disabled = false;
+                btnGuardar.innerHTML = '<i class="fa-solid fa-paper-plane mr-2"></i> Guardar';
+            }
+        });
+    }
+
+    // PASO C: Escucha en tiempo real de Cloud Firestore y actualización de IndexedDB
+    function activarEscuchaEnTiempoReal() {
+        if (typeof dbFirestore === 'undefined') return;
+
+        dbFirestore.collection('posts')
+            .orderBy('fecha', 'desc')
+            .onSnapshot(async (snapshot) => {
+                if (snapshot.empty && !navigator.onLine) return;
+
+                const postsNube = [];
+
+                for (const doc of snapshot.docs) {
+                    const data = doc.data();
+                    let fechaTexto = 'Reciente';
+                    let timestampMs = Date.now();
+
+                    if (data.fecha && data.fecha.toDate) {
+                        const dateObj = data.fecha.toDate();
+                        fechaTexto = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                        timestampMs = dateObj.getTime();
+                    }
+
+                    postsNube.push({
+                        id: doc.id,
+                        nombre: data.nombre || 'Anónimo',
+                        nota: data.nota || '',
+                        fuente: data.fuente || '',
+                        tiempo: fechaTexto,
+                        timestamp: timestampMs,
+                        pendienteSync: false
+                    });
+                }
+
+                // Conservamos en pantalla los posts que sigan pendientes en la cola
+                const pendientes = await obtenerColaSync();
+                const postsPendientesFormateados = pendientes.map(p => ({
+                    id: p.id,
+                    nombre: p.nombre,
+                    nota: p.nota,
+                    fuente: p.fuente,
+                    tiempo: new Date(p.fecha).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                    timestamp: new Date(p.fecha).getTime(),
+                    pendienteSync: true
+                }));
+
+                const feedCompleto = [...postsPendientesFormateados, ...postsNube];
+                feedCompleto.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+                await limpiarPostsLocales();
+                for (const item of feedCompleto) {
+                    await guardarPost(item);
+                }
+                // ACTUALIZAMOS LA CACHÉ EN MEMORIA
+                postsCache = feedCompleto;
+
+                renderizarFeed(feedCompleto);
+            }, (error) => {
+                console.warn('[Firestore] Modo offline o error de lectura, usando IndexedDB:', error);
+                cargarDesdeIndexedDB();
+            });
+    }
+
+    activarEscuchaEnTiempoReal();
+});
+
+// Handler global para eliminar un registro
+async function borrarPostHandler(id) {
+    if (!id.startsWith('local-') && typeof dbFirestore !== 'undefined') {
+        await dbFirestore.collection('posts').doc(id).delete();
+    }
+    await eliminarPost(id);
+    await eliminarDeColaSync(id);
+    await cargarDesdeIndexedDB();
 }
