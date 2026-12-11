@@ -4,7 +4,7 @@ console.log('App Shell de DevConnect inicializado correctamente.');
 
 // Evento de prueba para el botón de recargar
 document.getElementById('btn-sync').addEventListener('click', () => {
-    alert('Pronto aquí implementaremos la sincronización con Background Sync.');
+    alert('Sincronización activa con Cloud Firestore.');
 });
 
 // 1. Verificamos si el navegador soporta Service Workers
@@ -24,56 +24,60 @@ if ('serviceWorker' in navigator) {
 // js/app.js - Renderizado Dinámico de Contenido (CSR)
 
 document.addEventListener('DOMContentLoaded', () => {
-    const formulario = document.getElementById('form-post');
-    
-    // 1. Cargar y renderizar posts guardados en IndexedDB al abrir la app
-    cargarYRenderizarPosts();
+    const modal = document.getElementById('modal-post');
+    const btnNuevoPost = document.getElementById('btn-nuevo-post');
+    const btnCerrarModal = document.getElementById('btn-cerrar-modal');
+    const formulario = document.getElementById('form-firestore-test');
 
-    // 2. Escuchar la creación de nuevos elementos
+    btnNuevoPost?.addEventListener('click', () => modal.classList.remove('hidden'));
+    btnCerrarModal?.addEventListener('click', () => modal.classList.add('hidden'));
+
+    cargarYRenderizarPosts();
+    escucharPostsEnTiempoReal();
+
     if (formulario) {
         formulario.addEventListener('submit', async (e) => {
             e.preventDefault();
-            
+
             const nombreInput = document.getElementById('input-nombre').value;
             const notaInput = document.getElementById('input-nota').value;
             const fuenteInput = document.getElementById('input-fuente').value;
             if (!nombreInput.trim() || !notaInput.trim() || !fuenteInput.trim()) return;
 
-            // Objeto nuevo con ID único basado en timestamp
             const nuevoPost = {
-                id: Date.now().toString(),
                 nombre: nombreInput,
                 nota: notaInput,
                 fuente: fuenteInput,
-                fecha: new Date().toLocaleTimeString()
+                fecha: new Date().toLocaleTimeString(),
+                timestamp: Date.now()
             };
 
-            // Guardamos en IndexedDB (Funciona 100% Offline)
-            await guardarPost(nuevoPost);
-            
-            // Limpiamos el formulario y actualizamos la pantalla
-            formulario.reset();
-            await cargarYRenderizarPosts();
-
-            if ('serviceWorker' in navigator && 'SyncManager' in window) {
-                try {
-                    const registration = await navigator.serviceWorker.ready;
-                    await guardarPostSincronizacion(nuevoPost);
-                    await registration.sync.register('sync-nuevos-posts');
-                    console.log('[App] Tarea de Background Sync registrada con éxito.');
-                } catch (error) {
-                    console.warn('[App] Error al registrar Sync, intentando envío normal:', error);
-                    enviarAlServidor(nuevoPost);
-                }
-            } else {
-                enviarAlServidor(nuevoPost);
+            try {
+                await dbFirestore.collection('posts').add(nuevoPost);
+                formulario.reset();
+                modal.classList.add('hidden');
+            } catch (error) {
+                console.error('[Firestore] Error al publicar:', error);
             }
         });
     }
 });
 
-async function enviarAlServidor(post) {
-    console.log('[API] Enviando post al servidor en tiempo real:', post);
+function escucharPostsEnTiempoReal() {
+    dbFirestore.collection('posts')
+        .orderBy('timestamp', 'desc')
+        .onSnapshot(async (snapshot) => {
+            await limpiarPostsLocales();
+
+            for (const doc of snapshot.docs) {
+                const post = { id: doc.id, ...doc.data() };
+                await guardarPost(post);
+            }
+
+            await cargarYRenderizarPosts();
+        }, (error) => {
+            console.warn('[Firestore] Sin conexión, mostrando datos locales de IndexedDB:', error);
+        });
 }
 
 // Función para leer desde IndexedDB y pintar en la pantalla 
@@ -91,7 +95,7 @@ async function cargarYRenderizarPosts() {
     }
 
     // Pintamos los registros guardados
-    posts.forEach(post => {
+    posts.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).forEach(post => {
         feedContainer.innerHTML += `
             <article class="bg-white p-4 rounded-lg shadow mb-4 flex justify-between items-start">
                 <div>
@@ -110,8 +114,8 @@ async function cargarYRenderizarPosts() {
     });
 }
 
-// Handler global para eliminar un registro 
 async function borrarPostHandler(id) { 
+    await dbFirestore.collection('posts').doc(id).delete();
     await eliminarPost(id); 
     await cargarYRenderizarPosts(); 
 }
